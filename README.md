@@ -20,7 +20,8 @@ announce, broadcast on that network only, three times 40 ms apart (UDP is lossy)
 at most once in 250 ms, as an app's queries come in bursts. Unasked, it announces every player on each of its networks
 at its start (seven times in 10 s) and every 57 s, give or take 6, as a player does. Queries for unicast answers (`R`)
 get none, so everything it sends is a broadcast from 11430 to 11430. A query counts as from a network when its source
-address is in that network; others are ignored. It logs a line for each query it answers.
+address is in that network; others are ignored. It logs a line for each query it answers. Each broadcast leaves by
+its network's interface, whatever the routes say: if that interface goes down, the send fails and is logged instead.
 
 Don't run it on the players' own network: its answer, sent at once, arrives before the players' own, so a stale copy
 there wins.

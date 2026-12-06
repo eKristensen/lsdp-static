@@ -8,14 +8,14 @@
 // 57 s, as a player does. The tests below check the encoder against a captured Bluesound Node N130 announce, byte for
 // byte apart from its node id.
 //
-// Usage: lsdp-static CONFIG. Linux only (SO_REUSEPORT and getifaddrs(3) directly); no dependencies.
+// Usage: lsdp-static CONFIG. Linux only (SO_REUSEPORT, IP_PKTINFO and getifaddrs(3) directly); no dependencies.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(not(target_os = "linux"))]
-compile_error!("lsdp-static targets Linux (SO_REUSEPORT and getifaddrs are used directly)");
+compile_error!("lsdp-static targets Linux (SO_REUSEPORT, IP_PKTINFO and getifaddrs are used directly)");
 
 const LSDP_PORT: u16 = 11430;
 const LSDP_HEADER: [u8; 6] = [0x06, b'L', b'S', b'D', b'P', 0x01];
@@ -386,6 +386,8 @@ const SOL_SOCKET: i32 = 1;
 const SO_REUSEADDR: i32 = 2;
 const SO_BROADCAST: i32 = 6;
 const SO_REUSEPORT: i32 = 15;
+const IPPROTO_IP: i32 = 0;
+const IP_PKTINFO: i32 = 8;
 const IFF_UP: u32 = 0x1;
 const IFF_BROADCAST: u32 = 0x2;
 const IFF_LOOPBACK: u32 = 0x8;
@@ -416,11 +418,84 @@ extern "C" {
     fn close(fd: i32) -> i32;
     fn getifaddrs(list: *mut *mut IfAddrs) -> i32;
     fn freeifaddrs(list: *mut IfAddrs);
+    fn if_nametoindex(name: *const std::ffi::c_char) -> u32;
+    fn sendmsg(fd: i32, msg: *const MsgHdr, flags: i32) -> isize;
+}
+
+#[repr(C)]
+struct IoVec {
+    base: *const c_void,
+    len: usize,
+}
+
+/// struct msghdr. musl declares msg_iovlen and msg_controllen as int and socklen_t with padding after them, glibc as
+/// size_t: on a 64-bit little-endian target (aarch64, x86_64) a usize holding a small value is the same bytes in both.
+#[repr(C)]
+struct MsgHdr {
+    name: *const SockaddrIn,
+    namelen: u32,
+    iov: *const IoVec,
+    iovlen: usize,
+    control: *const c_void,
+    controllen: usize,
+    flags: i32,
+}
+
+/// struct cmsghdr followed by struct in_pktinfo: the interface a datagram leaves by.
+#[repr(C)]
+struct PktInfoCmsg {
+    len: usize,
+    level: i32,
+    ty: i32,
+    ifindex: i32,
+    spec_dst: [u8; 4],
+    addr: [u8; 4],
+}
+
+/// Send `data` to `to`:LSDP_PORT out of the interface `ifindex` only (IP_PKTINFO): the kernel puts it on that
+/// interface or fails the send, and never routes it out of another (the default route, say) whatever the routing
+/// table says about `to`. No capability needed, unlike SO_BINDTODEVICE.
+fn send_on(sock: &UdpSocket, ifindex: u32, to: Ipv4Addr, data: &[u8]) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let sa = SockaddrIn {
+        sin_family: AF_INET,
+        sin_port: LSDP_PORT.to_be(),
+        sin_addr: to.octets(),
+        sin_zero: [0; 8],
+    };
+    let iov = IoVec {
+        base: data.as_ptr() as *const c_void,
+        len: data.len(),
+    };
+    // CMSG_LEN(sizeof(struct in_pktinfo)): the header, aligned to size_t, and the 12-byte in_pktinfo.
+    let hdr = (std::mem::size_of::<usize>() + 8).next_multiple_of(std::mem::size_of::<usize>());
+    let cmsg = PktInfoCmsg {
+        len: hdr + 12,
+        level: IPPROTO_IP,
+        ty: IP_PKTINFO,
+        ifindex: ifindex as i32,
+        spec_dst: [0; 4],
+        addr: [0; 4],
+    };
+    let msg = MsgHdr {
+        name: &sa,
+        namelen: std::mem::size_of::<SockaddrIn>() as u32,
+        iov: &iov,
+        iovlen: 1,
+        control: &cmsg as *const PktInfoCmsg as *const c_void,
+        controllen: std::mem::size_of::<PktInfoCmsg>(), // CMSG_SPACE(12)
+        flags: 0,
+    };
+    if unsafe { sendmsg(sock.as_raw_fd(), &msg, 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
 struct Iface {
     name: String,
+    index: u32,
     addr: Ipv4Addr,
     netmask: Ipv4Addr,
     broadcast: Ipv4Addr,
@@ -454,6 +529,10 @@ fn interfaces() -> Result<Vec<Iface>, String> {
             if e.ifa_flags & IFF_BROADCAST == 0 || e.ifa_ifu.is_null() || e.ifa_netmask.is_null() {
                 continue;
             }
+            let index = if_nametoindex(e.ifa_name);
+            if index == 0 {
+                continue;
+            }
             let name = std::ffi::CStr::from_ptr(e.ifa_name).to_string_lossy().into_owned();
             let addr = Ipv4Addr::from((*e.ifa_addr).sin_addr);
             let netmask = Ipv4Addr::from((*e.ifa_netmask).sin_addr);
@@ -463,6 +542,7 @@ fn interfaces() -> Result<Vec<Iface>, String> {
             }
             out.push(Iface {
                 name,
+                index,
                 addr,
                 netmask,
                 broadcast,
@@ -565,11 +645,11 @@ fn describe(node: &Node) -> String {
     format!("{} [{}] {} {}", node.addr, hex(&node.id), name, classes.join("+"))
 }
 
-/// One announce of one node, to one network's broadcast address, at a time.
+/// One announce of one node, to one network (an index into Serve::ifaces), at a time.
 struct Job {
     at: Instant,
     node: usize,
-    to: Ipv4Addr,
+    iface: usize,
 }
 
 struct Serve {
@@ -579,22 +659,19 @@ struct Serve {
 }
 
 impl Serve {
+    /// To the network's broadcast address, out of that network's interface only.
     fn send(&self, sock: &UdpSocket, job: &Job) {
-        let to = SocketAddr::V4(SocketAddrV4::new(job.to, LSDP_PORT));
-        if let Err(e) = sock.send_to(&self.packets[job.node], to) {
-            log!(stderr, "send to {to} failed: {e}");
+        let i = &self.ifaces[job.iface];
+        if let Err(e) = send_on(sock, i.index, i.broadcast, &self.packets[job.node]) {
+            log!(stderr, "send to {}:{LSDP_PORT} on {} failed: {e}", i.broadcast, i.name);
         }
     }
 
     /// Every node to every network, now: a burst at the start, and the periodic announce.
     fn announce_all(&self, jobs: &mut Vec<Job>, at: Instant) {
         for node in 0..self.nodes.len() {
-            for i in &self.ifaces {
-                jobs.push(Job {
-                    at,
-                    node,
-                    to: i.broadcast,
-                });
+            for iface in 0..self.ifaces.len() {
+                jobs.push(Job { at, node, iface });
             }
         }
     }
@@ -603,7 +680,7 @@ impl Serve {
         let mut rng = Rng::new();
         let mut jobs: Vec<Job> = Vec::new();
         // The last answer per node and network, to send each at most once per MIN_GAP. Bounded: nodes x networks.
-        let mut last_answer: HashMap<(usize, Ipv4Addr), Instant> = HashMap::new();
+        let mut last_answer: HashMap<(usize, usize), Instant> = HashMap::new();
         let start = Instant::now();
 
         // A node that starts advertising sends seven announces, at t = 0, 1, 2, 3, 5, 7, 10 s, each with up to 250 ms
@@ -651,9 +728,8 @@ impl Serve {
             // Only a query from one of this responder's own networks, answered on that network alone. Others reach
             // the socket too (it's bound to every address, and the firewall decides which networks reach it), and so
             // do this responder's own broadcasts, which loop back: they're announces, not queries.
-            let iface = match self.ifaces.iter().find(|i| i.contains(src)) {
-                Some(i) => i,
-                None => continue,
+            let Some(iface) = self.ifaces.iter().position(|i| i.contains(src)) else {
+                continue;
             };
             let queries = match parse_queries(&buf[..n]) {
                 Ok(q) => q,
@@ -667,7 +743,7 @@ impl Serve {
                 let now = Instant::now();
                 let mut answered = 0;
                 for node in matched {
-                    let key = (node, iface.broadcast);
+                    let key = (node, iface);
                     if last_answer.get(&key).is_some_and(|t| now.duration_since(*t) < MIN_GAP) {
                         continue;
                     }
@@ -677,7 +753,7 @@ impl Serve {
                         jobs.push(Job {
                             at: now + SPACING * k,
                             node,
-                            to: iface.broadcast,
+                            iface,
                         });
                     }
                 }
@@ -687,7 +763,7 @@ impl Serve {
                     log!(
                         stdout,
                         "query from {from} on {}, {answered} node(s) answered",
-                        iface.name
+                        self.ifaces[iface].name
                     );
                 }
             }
@@ -899,9 +975,19 @@ mod tests {
     }
 
     #[test]
+    fn the_pktinfo_message_has_the_c_layout() {
+        // CMSG_SPACE(sizeof(struct in_pktinfo)) and sizeof(struct msghdr) for this target's word size.
+        let w = std::mem::size_of::<usize>();
+        let hdr = (w + 8).next_multiple_of(w);
+        assert_eq!(std::mem::size_of::<PktInfoCmsg>(), hdr + 12usize.next_multiple_of(w));
+        assert_eq!(std::mem::size_of::<MsgHdr>(), if w == 8 { 56 } else { 28 });
+    }
+
+    #[test]
     fn interfaces_contain_their_own_network_only() {
         let i = Iface {
             name: "lan".into(),
+            index: 2,
             addr: Ipv4Addr::new(192, 168, 201, 1),
             netmask: Ipv4Addr::new(255, 255, 255, 0),
             broadcast: Ipv4Addr::new(192, 168, 201, 255),

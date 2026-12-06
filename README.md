@@ -1,7 +1,8 @@
 # lsdp-static
 
 A static LSDP responder: it answers the BluOS apps' discovery for the Bluesound players listed in its config file, on
-networks the players aren't on.
+networks the players aren't on. Image: [`docker.io/ekxr/lsdp-static:latest`](https://hub.docker.com/r/ekxr/lsdp-static)
+(arm64).
 
 **Written by an AI.** The code and its documentation were written by Claude, Anthropic's AI model, at its owner's
 request, and reviewed by the owner only lightly. It is provided as is, without warranty of any kind: use it at your own

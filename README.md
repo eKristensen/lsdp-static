@@ -68,7 +68,9 @@ Outside a container: `lsdp-static CONFIG`. Linux only.
 
 `cargo test` and `cargo build --release`; no dependencies. The image: `podman build -f Containerfile .`, which runs the
 tests first. CI (`.github/workflows/image.yml`) builds every pull request and publishes every push to `main` as
-`latest` on Docker Hub.
+`latest` on Docker Hub, and rebuilds and publishes it monthly: the program is linked statically, so fixes in musl and
+Rust's standard library reach the image only with a rebuild. GitHub disables a public repo's scheduled workflows after
+60 days without activity in the repo, with an email first; re-enable it in the repo's Actions tab.
 
 ## Licence
 

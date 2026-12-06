@@ -1,13 +1,17 @@
 name: image
 
 # Every push to main builds the image (its tests run in the build) and publishes it on Docker Hub as
-# docker.io/ekxr/lsdp-static:latest; a pull request only builds it. Docker Hub, not ghcr.io: a firewall that
+# docker.io/ekxr/lsdp-static:latest; a pull request only builds it. Rebuilt and published monthly too, because the
+# program is linked statically: fixes in musl and Rust's standard library reach the image only with a rebuild. Docker Hub, not ghcr.io: a firewall that
 # allows only named hosts can allow Docker Hub's without allowing the CDN ghcr.io serves its layers from.
 # Needs the secret DOCKERHUB_TOKEN: a Docker Hub access token of ekxr that may push.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # The 4th of each month, 03:17 UTC: off the hour, when GitHub's scheduler is busiest.
+    - cron: "17 3 4 * *"
   workflow_dispatch:
 
 permissions:

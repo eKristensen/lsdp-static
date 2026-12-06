@@ -20,7 +20,9 @@ announce, broadcast on that network only, three times 40 ms apart (UDP is lossy)
 at most once in 250 ms, as an app's queries come in bursts. Unasked, it announces every player on each of its networks
 at its start (seven times in 10 s) and every 57 s, give or take 6, as a player does. Queries for unicast answers (`R`)
 get none, so everything it sends is a broadcast from 11430 to 11430. A query counts as from a network when its source
-address is in that network; others are ignored. It logs a line for each query it answers.
+address is in that network; others are ignored. It logs a line for each query it answers. Each broadcast leaves by
+its network's interface, whatever the routes say: if that interface goes down, the send fails and is logged instead;
+if it's deleted (perhaps re-created), lsdp-static exits, so its restart finds the interface again.
 
 Don't run it on the players' own network: its answer, sent at once, arrives before the players' own, so a stale copy
 there wins.
@@ -62,6 +64,12 @@ podman run --rm --network host --cap-drop all --read-only --init -v ./config:/co
 `--init`: as PID 1 the program would ignore SIGTERM, and a stop would wait for a SIGKILL. Several may run at once, each
 with its own networks and players (for example one per user, so a firewall can tell them apart): they share the port
 (`SO_REUSEADDR`, `SO_REUSEPORT`).
+
+Run it where something restarts it, such as a systemd unit (or a Quadlet) with `Restart=always` and a `RestartSec=` of
+seconds, not the default 100 ms, which would hit systemd's start limit (5 starts in 10 s) and give up. It exits when
+one of its networks isn't up yet at its start, or when one's interface is deleted while it runs; it waits for nothing
+itself, so it needs no ordering at boot. An address that changes while it runs needs a restart too (it reads them
+once): until then its answers on that network are lost.
 
 Outside a container: `lsdp-static CONFIG`. Linux only.
 

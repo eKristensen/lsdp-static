@@ -429,6 +429,9 @@ struct IoVec {
     len: usize,
 }
 
+#[cfg(all(target_env = "musl", target_pointer_width = "64", target_endian = "big"))]
+compile_error!("MsgHdr assumes musl's padding follows msg_iovlen and msg_controllen, as on little-endian targets");
+
 /// struct msghdr. musl declares msg_iovlen and msg_controllen as int and socklen_t with padding after them, glibc as
 /// size_t: on a 64-bit little-endian target (aarch64, x86_64) a usize holding a small value is the same bytes in both.
 #[repr(C)]

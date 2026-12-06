@@ -1,0 +1,30 @@
+name: image
+
+# Every push to main builds the image (its tests run in the build) and publishes it on Docker Hub as
+# docker.io/ekxr/lsdp-static:latest; a pull request only builds it. Docker Hub, not ghcr.io: a firewall that
+# allows only named hosts can allow Docker Hub's without allowing the CDN ghcr.io serves its layers from.
+# Needs the secret DOCKERHUB_TOKEN: a Docker Hub access token of ekxr that may push.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    # arm64 only: the hosts that run it are aarch64. Revisit if one of another architecture does.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (the tests run first)
+        run: podman build -t lsdp-static -f Containerfile .
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | podman login docker.io -u ekxr --password-stdin
+          podman push lsdp-static docker.io/ekxr/lsdp-static:latest

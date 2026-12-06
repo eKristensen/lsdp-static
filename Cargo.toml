@@ -1,0 +1,13 @@
+[package]
+name = "lsdp-static"
+version = "2.0.0"
+edition = "2021"
+description = "A static LSDP responder: answers BluOS controllers' discovery for the Bluesound players in its config"
+repository = "https://github.com/eKristensen/lsdp-static"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"

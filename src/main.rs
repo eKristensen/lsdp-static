@@ -34,6 +34,15 @@ const JITTER_S: u64 = 6;
 // The same answer to the same network is sent at most once in this time: a client's queries come in bursts.
 const MIN_GAP: Duration = Duration::from_millis(250);
 
+/// A line to stdout or stderr. A write that fails (the log reader gone, a full disk) is dropped: println! would panic
+/// on it, and with panic = "abort" a lost log would stop the responder.
+macro_rules! log {
+    ($stream:ident, $($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::$stream().lock(), $($arg)*);
+    }};
+}
+
 // ---------------------------------------------------------------------------
 // wire format
 // ---------------------------------------------------------------------------
@@ -573,7 +582,7 @@ impl Serve {
     fn send(&self, sock: &UdpSocket, job: &Job) {
         let to = SocketAddr::V4(SocketAddrV4::new(job.to, LSDP_PORT));
         if let Err(e) = sock.send_to(&self.packets[job.node], to) {
-            eprintln!("send to {to} failed: {e}");
+            log!(stderr, "send to {to} failed: {e}");
         }
     }
 
@@ -675,7 +684,11 @@ impl Serve {
                 // Only a query that gets an answer is logged, so the log is limited as the answers are: one datagram
                 // can hold hundreds of queries.
                 if answered > 0 {
-                    println!("query from {from} on {}, {answered} node(s) answered", iface.name);
+                    log!(
+                        stdout,
+                        "query from {from} on {}, {answered} node(s) answered",
+                        iface.name
+                    );
                 }
             }
         }
@@ -694,14 +707,15 @@ fn run() -> Result<(), String> {
     let ifaces = select_ifaces(&config.interfaces)?;
     let sock = bind_socket(LSDP_PORT)?;
     let nets: Vec<String> = ifaces.iter().map(|i| format!("{} ({})", i.name, i.broadcast)).collect();
-    println!(
+    log!(
+        stdout,
         "lsdp-static {}: serving {} node(s) on UDP {LSDP_PORT}, on {}",
         env!("CARGO_PKG_VERSION"),
         config.nodes.len(),
         nets.join(", ")
     );
     for n in &config.nodes {
-        println!("  announcing {}", describe(n));
+        log!(stdout, "  announcing {}", describe(n));
     }
     Serve {
         nodes: config.nodes,
@@ -713,7 +727,7 @@ fn run() -> Result<(), String> {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("lsdp-static: {e}");
+        log!(stderr, "lsdp-static: {e}");
         std::process::exit(1);
     }
 }

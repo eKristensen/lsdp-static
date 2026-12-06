@@ -18,7 +18,12 @@ jobs:
     # arm64 only: the hosts that run it are aarch64. Revisit if one of another architecture does.
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      # A plain fetch, not actions/checkout: it can't fetch from a SHA-256 repository (this one). Revisit when it can.
+      - name: Check out
+        run: |
+          git init -q --object-format=sha256 .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
       - name: Build (the tests run first)
         run: podman build -t lsdp-static -f Containerfile .
       - name: Publish

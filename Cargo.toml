@@ -1,6 +1,6 @@
 [package]
 name = "lsdp-static"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "A static LSDP responder: answers BluOS controllers' discovery for the Bluesound players in its config"
 repository = "https://github.com/eKristensen/lsdp-static"

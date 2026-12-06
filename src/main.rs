@@ -388,6 +388,7 @@ const SO_BROADCAST: i32 = 6;
 const SO_REUSEPORT: i32 = 15;
 const IPPROTO_IP: i32 = 0;
 const IP_PKTINFO: i32 = 8;
+const ENODEV: i32 = 19;
 const IFF_UP: u32 = 0x1;
 const IFF_BROADCAST: u32 = 0x2;
 const IFF_LOOPBACK: u32 = 0x8;
@@ -659,11 +660,21 @@ struct Serve {
 }
 
 impl Serve {
-    /// To the network's broadcast address, out of that network's interface only.
-    fn send(&self, sock: &UdpSocket, job: &Job) {
+    /// To the network's broadcast address, out of that network's interface only. A failed send is logged, except
+    /// one to an interface that is gone (ENODEV: deleted, perhaps re-created with another index), which ends the
+    /// program: its index was read at start, so only a restart (systemd's) finds the interface again.
+    fn send(&self, sock: &UdpSocket, job: &Job) -> Result<(), String> {
         let i = &self.ifaces[job.iface];
-        if let Err(e) = send_on(sock, i.index, i.broadcast, &self.packets[job.node]) {
-            log!(stderr, "send to {}:{LSDP_PORT} on {} failed: {e}", i.broadcast, i.name);
+        match send_on(sock, i.index, i.broadcast, &self.packets[job.node]) {
+            Ok(()) => Ok(()),
+            Err(e) if e.raw_os_error() == Some(ENODEV) => Err(format!(
+                "interface {} (index {}) is gone: {e}; exiting, a restart finds it again",
+                i.name, i.index
+            )),
+            Err(e) => {
+                log!(stderr, "send to {}:{LSDP_PORT} on {} failed: {e}", i.broadcast, i.name);
+                Ok(())
+            }
         }
     }
 
@@ -701,7 +712,7 @@ impl Serve {
             jobs.sort_by_key(|j| j.at);
             let due = jobs.iter().take_while(|j| j.at <= now).count();
             for j in jobs.drain(..due) {
-                self.send(sock, &j);
+                self.send(sock, &j)?;
             }
 
             let wake = jobs.first().map_or(next_periodic, |j| j.at.min(next_periodic));
@@ -981,6 +992,31 @@ mod tests {
         let hdr = (w + 8).next_multiple_of(w);
         assert_eq!(std::mem::size_of::<PktInfoCmsg>(), hdr + 12usize.next_multiple_of(w));
         assert_eq!(std::mem::size_of::<MsgHdr>(), if w == 8 { 56 } else { 28 });
+    }
+
+    #[test]
+    fn a_send_to_an_interface_that_is_gone_ends_the_program() {
+        let gone = Iface {
+            name: "gone".into(),
+            index: u32::MAX, // no such interface
+            addr: Ipv4Addr::new(192, 168, 201, 1),
+            netmask: Ipv4Addr::new(255, 255, 255, 0),
+            broadcast: Ipv4Addr::new(192, 168, 201, 255),
+        };
+        let sock = UdpSocket::bind("0.0.0.0:0").unwrap();
+        sock.set_broadcast(true).unwrap();
+        let s = Serve {
+            nodes: vec![],
+            packets: vec![vec![0]],
+            ifaces: vec![gone],
+        };
+        let job = Job {
+            at: Instant::now(),
+            node: 0,
+            iface: 0,
+        };
+        let err = s.send(&sock, &job).unwrap_err();
+        assert!(err.contains("interface gone (index 4294967295) is gone"), "{err}");
     }
 
     #[test]

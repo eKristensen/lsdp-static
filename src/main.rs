@@ -785,6 +785,20 @@ impl Serve {
     }
 }
 
+/// Tell systemd (or Podman, for a container's unit) that the program is ready, sd_notify(3)'s READY=1: the config is
+/// read, the interfaces found and the port bound, everything that can stop a start. `to` is NOTIFY_SOCKET: a path, or an
+/// abstract name written with a leading '@'.
+fn notify_ready(to: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    let addr = match to.as_bytes() {
+        [b'@', name @ ..] => SocketAddr::from_abstract_name(name)?,
+        _ => SocketAddr::from_pathname(to)?,
+    };
+    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr).map(|_| ())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = match args.as_slice() {
@@ -806,6 +820,12 @@ fn run() -> Result<(), String> {
     );
     for n in &config.nodes {
         log!(stdout, "  announcing {}", describe(n));
+    }
+    // Not being able to tell is no reason to stop answering; a unit that waits for it says so itself (a start timeout).
+    if let Some(to) = std::env::var_os("NOTIFY_SOCKET") {
+        if let Err(e) = notify_ready(&to) {
+            log!(stderr, "lsdp-static: telling systemd it is ready: {e}");
+        }
     }
     Serve {
         nodes: config.nodes,
@@ -986,6 +1006,29 @@ mod tests {
             "x".repeat(250)
         );
         assert!(config(&long).is_err(), "a TXT value too long for any message");
+    }
+
+    #[test]
+    fn ready_reaches_a_notify_socket_by_path_and_by_abstract_name() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixDatagram};
+        let name = format!("lsdp-static-test-{}", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        let by_path = UnixDatagram::bind(&path).unwrap();
+        let by_name = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
+        // Sent before it is read, on this machine: a read finds it at once, or fails instead of waiting.
+        for (sock, to) in [
+            (&by_path, path.clone().into_os_string()),
+            (&by_name, format!("@{name}").into()),
+        ] {
+            sock.set_nonblocking(true).unwrap();
+            notify_ready(&to).unwrap();
+            let mut buf = [0u8; 64];
+            let n = sock.recv(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"READY=1");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(notify_ready(path.as_os_str()).is_err(), "no socket there");
     }
 
     #[test]

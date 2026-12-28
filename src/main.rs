@@ -824,7 +824,10 @@ fn run() -> Result<(), String> {
     // Not being able to tell is no reason to stop answering; a unit that waits for it says so itself (a start timeout).
     if let Some(to) = std::env::var_os("NOTIFY_SOCKET") {
         if let Err(e) = notify_ready(&to) {
-            log!(stderr, "lsdp-static: could not tell systemd that lsdp-static is ready: {e}");
+            log!(
+                stderr,
+                "lsdp-static: could not tell systemd that lsdp-static is ready: {e}"
+            );
         }
     }
     Serve {

@@ -71,6 +71,11 @@ one of its networks isn't up yet at its start, or when one's interface is delete
 itself, so it needs no ordering at boot. An address that changes while it runs needs a restart too (it reads them
 once): until then its answers on that network are lost.
 
+Once its config is read, its networks found and its port bound, lsdp-static tells systemd that
+lsdp-static is ready (`READY=1` to `NOTIFY_SOCKET`, when that is set). A unit that waits for it (`Notify=true` in a Quadlet's `[Container]`, `Type=notify`
+elsewhere) counts as started only then. So `podman auto-update` rolls back an image that starts but can't answer, where it
+otherwise only sees that the container ran.
+
 Outside a container: `lsdp-static CONFIG`. Linux only.
 
 ## Building
